@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Мой Дом — Инвентарь</title>
+  <script src="https://unpkg.com"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; padding: 12px; background: #f4f5f7; color: #1f2937; }
+    .card { background: #fff; border-radius: 12px; padding: 14px; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+    input, select, button { width: 100%; padding: 10px; margin: 6px 0; border-radius: 8px; border: 1px solid #d1d5db; box-sizing: border-box; font-size: 16px; }
+    button { background: #2563eb; color: #fff; border: none; font-weight: 600; cursor: pointer; }
+    button.sec { background: #e5e7eb; color: #111; }
+    .tabs { display: flex; gap: 6px; margin-bottom: 12px; }
+    .tabs button { padding: 8px; font-size: 14px; }
+    .item { display: flex; gap: 12px; align-items: center; border-bottom: 1px solid #eee; padding: 10px 0; }
+    .item img { width: 64px; height: 64px; object-fit: cover; border-radius: 8px; background: #eee; }
+    .badge { display: inline-block; padding: 2px 8px; font-size: 12px; border-radius: 12px; background: #dbeafe; color: #1e40af; }
+    #reader { width: 100%; border-radius: 8px; overflow: hidden; }
+  </style>
+</head>
+<body>
+
+  <div class="tabs">
+    <button onclick="showTab('list')">📦 Вещи</button>
+    <button onclick="showTab('add')">➕ Добавить / Скан</button>
+    <button onclick="showTab('qr')">🏷️ QR коробки</button>
+  </div>
+
+  <!-- Вкладка 1: Список и поиск -->
+  <div id="tab-list" class="card">
+    <input type="text" id="search" placeholder="🔍 Поиск по названию, коробке, штрихкоду..." oninput="renderItems()">
+    <select id="filterCat" onchange="renderItems()">
+      <option value="">Все категории</option>
+      <option>Одежда</option><option>Быт</option><option>Инструменты</option>
+      <option>Хобби</option><option>Игрушки</option><option>Книги</option>
+    </select>
+    <div id="itemsContainer">Загрузка...</div>
+  </div>
+
+  <!-- Вкладка 2: Добавление и сканирование -->
+  <div id="tab-add" class="card" style="display:none;">
+    <button class="sec" onclick="startScanner()">📷 Сканировать штрихкод / QR коробки</button>
+    <div id="reader"></div>
+    
+    <input type="text" id="barcode" placeholder="Штрихкод (заполнится при скане)">
+    <input type="text" id="name" placeholder="Название вещи *">
+    <select id="category">
+      <option>Быт</option><option>Одежда</option><option>Инструменты</option>
+      <option>Хобби</option><option>Игрушки</option><option>Книги</option>
+    </select>
+    <input type="text" id="location" placeholder="Где лежит (напр. Коробка 1, Кладовка)">
+    <select id="status">
+      <option>В наличии</option><option>Хочу купить (Вишлист)</option><option>Отдать / Продать</option>
+    </select>
+    <input type="file" id="photoInput" accept="image/*" capture="environment" onchange="compressPhoto(event)">
+    <img id="preview" style="max-width:120px; display:none; border-radius:8px; margin-top:6px;">
+    <button onclick="saveItem()">💾 Сохранить в базу</button>
+  </div>
+
+  <!-- Вкладка 3: Генератор QR наклеек для коробок -->
+  <div id="tab-qr" class="card" style="display:none;">
+    <h3>Наклейка на коробку или полку</h3>
+    <input type="text" id="boxName" placeholder="Название (напр. Коробка 1 - Зима)">
+    <button onclick="generateBoxQR()">Создать QR-код</button>
+    <div id="qrResult" style="text-align:center; margin-top:15px;"></div>
+  </div>
+
+<script>
+  // ВСТАВЬТЕ СЮДА ВАШ URL ИЗ GOOGLE APPS SCRIPT:
+  const API_URL = 'https://script.google.com/macros/s/AKfycbyRMmowcZA-6PmOVMyEV60pRKtLAFCicwL_PGtnmgYte2gV76bl1wvEsQMSosk_WdHn/exec';
+  
+  let allItems = [];
+  let compressedBase64 = '';
+  let html5QrCode;
+
+  function showTab(name) {
+    ['list', 'add', 'qr'].forEach(t => document.getElementById('tab-' + t).style.display = (t === name ? 'block' : 'none'));
+    if (html5QrCode && name !== 'add') html5QrCode.stop().catch(() => {});
+  }
+
+  async function loadItems() {
+    try {
+      const res = await fetch(API_URL);
+      allItems = await res.json();
+      renderItems();
+    } catch (e) {
+      document.getElementById('itemsContainer').innerText = 'Ошибка загрузки. Проверьте API_URL.';
+    }
+  }
+
+  function renderItems() {
+    const q = document.getElementById('search').value.toLowerCase();
+    const cat = document.getElementById('filterCat').value;
+    const container = document.getElementById('itemsContainer');
+    
+    const filtered = allItems.filter(item => {
+      const matchCat = !cat || item.category === cat;
+      const text = `${item.name} ${item.location} ${item.barcode} ${item.status}`.toLowerCase();
+      return matchCat && text.includes(q);
+    });
+
+    container.innerHTML = filtered.length ? filtered.reverse().map(i => `
+      <div class="item">
+        <img src="${i.photo || 'data:image/svg+xml,<svg xmlns=%22http://w3.org width=%2264%22 height=%2264%22/>'}">
+        <div>
+          <strong>${i.name}</strong><br>
+          <span class="badge">${i.category}</span> <small>📍 ${i.location || 'Не указано'}</small><br>
+          <small style="color:#666">${i.status} ${i.barcode ? '• #' + i.barcode : ''}</small>
+        </div>
+      </div>
+    `).join('') : '<p>Ничего не найдено</p>';
+  }
+
+  function startScanner() {
+    html5QrCode = new Html5Qrcode("reader");
+    html5QrCode.start({ facingMode: "environment" }, { fps: 10, qrbox: 220 }, async (decodedText) => {
+      html5QrCode.stop();
+      // Если отсканирован QR нашей коробки (начинается с BOX:)
+      if (decodedText.startsWith('BOX:')) {
+        const box = decodedText.replace('BOX:', '');
+        document.getElementById('search').value = box;
+        showTab('list');
+        renderItems();
+        alert('Открыто содержимое: ' + box);
+        return;
+      }
+      // Иначе это заводской штрихкод
+      document.getElementById('barcode').value = decodedText;
+      const existing = allItems.find(i => String(i.barcode) === String(decodedText));
+      if (existing) {
+        alert(`⚠️ Эта вещь уже есть в базе!\n${existing.name}\nГде лежит: ${existing.location}`);
+      } else if (decodedText.startsWith('978') || decodedText.startsWith('979')) {
+        // Попытка найти книгу по ISBN
+        const r = await fetch(`https://openlibrary.org{decodedText}&format=json&jscmd=data`);
+        const data = await r.json();
+        const book = data[`ISBN:${decodedText}`];
+        if (book) {
+          document.getElementById('name').value = book.title;
+          document.getElementById('category').value = 'Книги';
+        }
+      }
+    });
+  }
+
+  function compressPhoto(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = e => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const scale = 350 / img.width;
+        canvas.width = 350;
+        canvas.height = img.height * scale;
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        compressedBase64 = canvas.toDataURL('image/jpeg', 0.6);
+        const prev = document.getElementById('preview');
+        prev.src = compressedBase64;
+        prev.style.display = 'block';
+      };
+      img.src = e.target.result;
+    };
+    reader.readAsDataURL(file);
+  }
+
+  async function saveItem() {
+    const name = document.getElementById('name').value;
+    if (!name) return alert('Введите название!');
+    const payload = {
+      name,
+      category: document.getElementById('category').value,
+      location: document.getElementById('location').value,
+      barcode: document.getElementById('barcode').value,
+      status: document.getElementById('status').value,
+      photo: compressedBase64
+    };
+    await fetch(API_URL, { method: 'POST', body: JSON.stringify(payload) });
+    alert('Сохранено!');
+    document.getElementById('name').value = '';
+    document.getElementById('barcode').value = '';
+    compressedBase64 = '';
+    document.getElementById('preview').style.display = 'none';
+    showTab('list');
+    loadItems();
+  }
+
+  function generateBoxQR() {
+    const box = document.getElementById('boxName').value.trim();
+    if (!box) return;
+    const qrData = encodeURIComponent('BOX:' + box);
+    document.getElementById('qrResult').innerHTML = `
+      <img src="https://qrserver.com{qrData}">
+      <p><strong>${box}</strong><br><small>Сделайте скриншот и распечатайте на коробку</small></p>
+    `;
+  }
+
+  loadItems();
+</script>
+</body>
+</html>
